@@ -495,19 +495,19 @@ add_prefix_clusters <- function(vis) {
         net.fit({ nodes: live, animation: ANIM });
       }
 
-      // Concentric rings, ~58px per node, so big groups stay readable.
+      // Concentric rings, ~88px per node, so labels clear their neighbours.
       function ringRelease(clusterPos, positions) {
         var ids = Object.keys(positions), out = {};
-        var r = 90, placed = 0;
+        var r = 110, placed = 0;
         while (placed < ids.length) {
-          var cap = Math.max(6, Math.floor(2 * Math.PI * r / 58));
+          var cap = Math.max(6, Math.floor(2 * Math.PI * r / 88));
           var n = Math.min(cap, ids.length - placed);
           for (var i = 0; i < n; i++) {
             var a = 2 * Math.PI * i / n;
             out[ids[placed + i]] = { x: clusterPos.x + r * Math.cos(a), y: clusterPos.y + r * Math.sin(a) };
           }
           placed += n;
-          r += 60;
+          r += 90;
         }
         return out;
       }
@@ -533,7 +533,7 @@ add_prefix_clusters <- function(vis) {
             title: '<strong>' + name + '</strong><br><span style="color:#aaa;">' +
                    members[g].length + ' functions — click to open</span>'
           },
-          clusterEdgeProperties: { width: 1.5 }
+          clusterEdgeProperties: { width: 1.5, smooth: false }
         });
       }
 
@@ -572,7 +572,7 @@ add_prefix_clusters <- function(vis) {
       // --- Hint line: tells first-time visitors what's clickable -----------
       var hint = document.createElement('div');
       hint.textContent = 'Click a group to open it · click the hub or empty space to close it · search to jump to a function';
-      hint.style.cssText = 'position:absolute;bottom:10px;left:50%;transform:translateX(-50%);z-index:4;' +
+      hint.style.cssText = 'position:absolute;bottom:8px;left:12px;z-index:4;' +
         'font:12px Segoe UI,sans-serif;color:#777;pointer-events:none;transition:opacity .8s;' +
         'white-space:nowrap;';
       el.appendChild(hint);
