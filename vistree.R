@@ -426,10 +426,12 @@ add_fn_modal <- function(vis) {
           return;
         }
         box.value = n.label;
-        if (el.__fnReveal) el.__fnReveal(n.id);  // open its cluster first, if any
-        network.selectNodes([n.id]);
-        network.focus(n.id, { scale: 1.4, animation: { duration: 500, easingFunction: 'easeInOutQuad' } });
         openNode(n.id);
+        try {
+          if (el.__fnReveal) el.__fnReveal(n.id);  // open its cluster first, if any
+          network.selectNodes([n.id]);
+          network.focus(n.id, { scale: 1.2, animation: { duration: 500, easingFunction: 'easeInOutQuad' } });
+        } catch (err) { console.error('search focus failed:', err); }
         box.blur();
       }
 
@@ -456,9 +458,17 @@ add_prefix_clusters <- function(vis) {
       var net = this.network;
       var data = net.body.data.nodes.get();
 
-      var members = {};
+      // Named prefix groups, plus one catch-all cluster for the functions that
+      // share no prefix with anything else (the ~100 loose singletons).
+      var OTHER = '(other)';
+      var members = {}, otherSet = {};
       data.forEach(function(n) {
-        if (n.group && n.group !== 'ungrouped') (members[n.group] = members[n.group] || []).push(n.id);
+        if (n.group && n.group !== 'ungrouped') {
+          (members[n.group] = members[n.group] || []).push(n.id);
+        } else if (n.modal_html && n.modal_html !== 'NA') {
+          (members[OTHER] = members[OTHER] || []).push(n.id);
+          otherSet[n.id] = true;
+        }
       });
       var groups = Object.keys(members);
 
@@ -473,19 +483,23 @@ add_prefix_clusters <- function(vis) {
 
       function collapse() {
         groups.forEach(function(g) {
+          var isOther = (g === OTHER);
           var first = net.body.nodes[members[g][0]];
           var col = first && first.options && first.options.color ? first.options.color : {};
+          if (isOther) col = { background: '#9aa0a6', border: '#6b7076' };
+          var name = isOther ? 'other' : g + '_*';
           net.cluster({
-            joinCondition: function(o) { return o.group === g; },
+            joinCondition: isOther ? function(o) { return otherSet[o.id] === true; }
+                                   : function(o) { return o.group === g; },
             clusterNodeProperties: {
               id: 'cluster:' + g,
-              label: g + '_*  (' + members[g].length + ')',
+              label: name + '  (' + members[g].length + ')',
               shape: 'dot',
               size: 18 + 4 * Math.sqrt(members[g].length),
               borderWidth: 3,
               color: { background: col.background, border: col.border },
               font: { size: 18, color: '#000000' },
-              title: '<strong>' + g + '_*</strong><br><span style="color:#aaa;">' +
+              title: '<strong>' + name + '</strong><br><span style="color:#aaa;">' +
                      members[g].length + ' functions — click to open</span>'
             },
             clusterEdgeProperties: { width: 1.5 }
@@ -505,10 +519,12 @@ add_prefix_clusters <- function(vis) {
 
       // Used by the search box: open every cluster containing this node.
       el.__fnReveal = function(id) {
-        var path = net.clustering.findNode(id);
-        for (var i = 0; i < path.length - 1; i++) {
-          if (net.isCluster(path[i])) net.openCluster(path[i], { releaseFunction: ring });
+        for (var guard = 0; guard < 10; guard++) {
+          var held = net.clustering.clusteredNodes && net.clustering.clusteredNodes[id];
+          if (!held) break;
+          net.openCluster(held.clusterId, { releaseFunction: ring });
         }
+        syncBtn();
       };
 
       net.on('click', function(params) {
@@ -562,7 +578,9 @@ plot_package_tree <- function(pkg_name, hex_dir = "bw") {
            font-size: 12px;"
     ),
     g$nodes,
-    g$edges
+    g$edges,
+    width = "100%",
+    height = "88vh"
   ) |>
     visInteraction(
       tooltipStyle = "
