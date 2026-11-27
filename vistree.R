@@ -26,6 +26,111 @@ get_rd_description <- function(rd) {
   paste(lines, collapse = " ")
 }
 
+# --- Usage signature from formals (function-precise) ------------------------
+# The reliable spine: every closure has formals, so this never depends on a
+# package shipping good Rd. Renders `name(arg, arg = default, ...)`; defaults
+# are deparsed and truncated so a monster default can't blow out the header.
+fn_usage <- function(fn_name, ns) {
+  obj <- tryCatch(get(fn_name, envir = ns), error = \(e) NULL)
+  if (!is.function(obj) || is.primitive(obj)) {
+    return(paste0(fn_name, "(...)"))
+  }
+  fmls <- formals(obj)
+  if (length(fmls) == 0) {
+    return(paste0(fn_name, "()"))
+  }
+  parts <- imap_chr(fmls, function(default, arg) {
+    dep <- paste(deparse(default), collapse = " ")
+    if (!nzchar(dep)) {
+      return(arg)
+    }
+    if (str_length(dep) > 30) dep <- paste0(str_sub(dep, 1, 27), "...")
+    paste0(arg, " = ", dep)
+  })
+  paste0(fn_name, "(", str_flatten_comma(parts), ")")
+}
+
+# --- Per-argument descriptions from the Rd \arguments block (topic-level) ----
+# Parallels get_rd_description(): same Rd_db source, same Rd2txt fragment
+# trick, walking \item tags inside \arguments. One \item can name several
+# args ("x, y") -- split onto their own rows.
+get_rd_arguments <- function(rd) {
+  arg_block <- Filter(\(x) attr(x, "Rd_tag") == "\\arguments", rd)
+  if (length(arg_block) == 0) {
+    return(tibble(arg = character(), description = character()))
+  }
+  items <- Filter(\(x) attr(x, "Rd_tag") == "\\item", arg_block[[1]])
+  if (length(items) == 0) {
+    return(tibble(arg = character(), description = character()))
+  }
+  map(items, function(item) {
+    names_txt <- paste(trimws(capture.output(Rd2txt(item[[1]], fragment = TRUE))), collapse = " ")
+    desc_txt <- paste(trimws(capture.output(Rd2txt(item[[2]], fragment = TRUE))), collapse = " ")
+    tibble(arg = str_split_1(names_txt, "\\s*,\\s*"), description = str_squish(desc_txt))
+  }) |>
+    list_rbind() |>
+    filter(arg != "")
+}
+
+# --- The real argument list: formals decide which, Rd supplies meaning -------
+# Correctness step. One .Rd documents a whole family (pluck / pluck<- /
+# chuck), so get_rd_arguments() returns the union; the left-join on this
+# function's own formals drops the siblings' args. Undocumented args keep a
+# placeholder rather than vanishing.
+fn_arguments <- function(fn_name, ns, rd_args) {
+  obj <- tryCatch(get(fn_name, envir = ns), error = \(e) NULL)
+  if (!is.function(obj) || is.primitive(obj)) {
+    return(tibble(arg = character(), description = character()))
+  }
+  real <- names(formals(obj))
+  if (is.null(real)) {
+    return(tibble(arg = character(), description = character()))
+  }
+  tibble(arg = real) |>
+    left_join(rd_args, by = "arg") |>
+    mutate(description = coalesce(description, "\u2014"))
+}
+
+# --- Compose the modal body (client-side overlay injects this string) -------
+# Mirrors how the hover `title` is pre-rendered: all HTML built in R with
+# htmltools so the browser-side click handler stays dumb (show overlay, drop
+# this string in). Monospace usage line, description, then an args table.
+build_modal_html <- function(label, usage, description, arguments) {
+  arg_rows <-
+    if (nrow(arguments) == 0) {
+      tags$p(style = "color:#888;font-style:italic;", "No documented arguments.")
+    } else {
+      tags$table(
+        style = "border-collapse:collapse;margin-top:8px;width:100%;",
+        pmap(arguments, function(arg, description) {
+          tags$tr(
+            tags$td(style = "vertical-align:top;padding:3px 10px 3px 0;font-family:monospace;
+                             color:#8ec07c;white-space:nowrap;", arg),
+            tags$td(style = "padding:3px 0;color:#ddd;", description)
+          )
+        })
+      )
+    }
+  as.character(tagList(
+    tags$h3(style = "margin:0 0 4px;font-family:'Muna',sans-serif;", label),
+    tags$pre(style = "margin:0 0 10px;padding:8px;background:#282828;border-radius:6px;
+                      font-size:13px;overflow-x:auto;color:#fabd2f;", usage),
+    tags$p(style = "margin:0;color:#ccc;", description),
+    arg_rows
+  ))
+}
+
+# Quick isolated sanity check on the capture helpers.
+if (interactive()) {
+  .ns <- asNamespace("purrr")
+  .rd <- Rd_db("purrr")
+  .al <- map(.rd, \(rd) Filter(\(x) attr(x, "Rd_tag") == "\\alias", rd) |>
+    map_chr(\(x) as.character(x[[1]])))
+  .ri <- which(map_lgl(.al, \(a) "map" %in% a))[1]
+  cat(fn_usage("map", .ns), "\n")
+  print(fn_arguments("map", .ns, get_rd_arguments(.rd[[.ri]])))
+}
+
 # --- Pull author/creator names out of DESCRIPTION ---
 # Modern packages (basically everything tidyverse-adjacent) use the
 # Authors@R field, which is R code defining a vector of person() objects
@@ -118,6 +223,15 @@ build_package_tree <- function(pkg_name, hex_dir = "bw") {
     list_rbind() |>
     distinct(alias, .keep_all = TRUE)
 
+  # Parallel to description_lookup: alias -> that function's Rd \arguments
+  # tibble. Built here (not at top level) because it needs rd_db, which only
+  # exists inside this function.
+  arguments_lookup <- map(rd_db, function(rd) {
+    aliases <- Filter(\(x) attr(x, "Rd_tag") == "\\alias", rd) |>
+      map_chr(\(x) as.character(x[[1]]))
+    set_names(rep(list(get_rd_arguments(rd)), length(aliases)), aliases)
+  }) |> list_flatten()
+
   pkg_description <- packageDescription(pkg_name)$Description |> trimws()
   pkg_author <- get_pkg_authors(pkg_name)
 
@@ -169,7 +283,27 @@ build_package_tree <- function(pkg_name, hex_dir = "bw") {
         type == "package" ~ "hexagon",
         type == "function" ~ "dot",
         type == "dataset" ~ "database"
-      )
+      ),
+      # usage signature only for functions; modal_html is the pre-rendered
+      # body the client-side click handler will inject into the overlay.
+      usage = map2_chr(label, type, \(nm, ty) {
+        if (ty == "function") fn_usage(nm, ns) else NA_character_
+      }),
+      modal_html = pmap_chr(
+        list(label, type, usage, description),
+        \(nm, ty, use, desc) {
+          if (ty != "function") {
+            NA_character_
+          } else {
+            build_modal_html(
+              nm, use, desc,
+              fn_arguments(nm, ns, arguments_lookup[[nm]] %||%
+                tibble(arg = character(), description = character()))
+            )
+          }
+        }
+      ),
+      used = NA_integer_ # <- reserved for usage-based styling later
     )
 
   edges <- tibble(from = pkg_id, to = exported)
@@ -350,10 +484,11 @@ if (interactive()) {
 }
 
 # Next up:
-# - drill-down: clicking a package node in the ecosystem view should
-#   plausibly hand off into plot_package_tree() for that package --
-#   needs Shiny (or at least visNetworkProxy) to do live, not a static
-#   widget swap
+# - client-side modal: a visEvents(selectNode=...) / onRender handler that
+#   reads node.modal_html and injects it into an overlay div (replaces the
+#   Shiny node_clicked hook for the static build)
+# - drill-down, static version: clustering (network.cluster/openCluster)
+#   rather than the Shiny widget swap
 # - starfield/scroll integration with musickitr is still its own,
 #   separate layer -- deliberately not started
 # - prefix clustering (detect_prefix_groups()) currently just feeds a
