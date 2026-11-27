@@ -426,6 +426,7 @@ add_fn_modal <- function(vis) {
           return;
         }
         box.value = n.label;
+        if (el.__fnReveal) el.__fnReveal(n.id);  // open its cluster first, if any
         network.selectNodes([n.id]);
         network.focus(n.id, { scale: 1.4, animation: { duration: 500, easingFunction: 'easeInOutQuad' } });
         openNode(n.id);
@@ -437,6 +438,99 @@ add_fn_modal <- function(vis) {
         e.stopPropagation();
         if (e.key === 'Enter') goTo(box.value);
       });
+    }
+  )---")
+}
+
+# --- Prefix clustering: collapse the hairball -------------------------------
+# build_package_tree() already tags every function with a `group` (its name
+# prefix: map_*, flatten_*, is_*, ...; see detect_prefix_groups()). On render,
+# each group of 3+ functions collapses into one labelled cluster node, so the
+# hub starts with ~15 spokes instead of ~300. Click a cluster to open it as a
+# ring of functions; the toolbar button collapses/expands everything. The
+# search box (add_fn_modal) calls el.__fnReveal() so finding a function inside
+# a closed cluster opens that cluster first.
+add_prefix_clusters <- function(vis) {
+  htmlwidgets::onRender(vis, r"---(
+    function(el, x) {
+      var net = this.network;
+      var data = net.body.data.nodes.get();
+
+      var members = {};
+      data.forEach(function(n) {
+        if (n.group && n.group !== 'ungrouped') (members[n.group] = members[n.group] || []).push(n.id);
+      });
+      var groups = Object.keys(members);
+
+      function ring(clusterPos, positions) {
+        var ids = Object.keys(positions), out = {}, r = 70 + 9 * Math.sqrt(ids.length);
+        ids.forEach(function(id, i) {
+          var a = 2 * Math.PI * i / ids.length;
+          out[id] = { x: clusterPos.x + r * Math.cos(a), y: clusterPos.y + r * Math.sin(a) };
+        });
+        return out;
+      }
+
+      function collapse() {
+        groups.forEach(function(g) {
+          var first = net.body.nodes[members[g][0]];
+          var col = first && first.options && first.options.color ? first.options.color : {};
+          net.cluster({
+            joinCondition: function(o) { return o.group === g; },
+            clusterNodeProperties: {
+              id: 'cluster:' + g,
+              label: g + '_*  (' + members[g].length + ')',
+              shape: 'dot',
+              size: 18 + 4 * Math.sqrt(members[g].length),
+              borderWidth: 3,
+              color: { background: col.background, border: col.border },
+              font: { size: 18, color: '#000000' },
+              title: '<strong>' + g + '_*</strong><br><span style="color:#aaa;">' +
+                     members[g].length + ' functions — click to open</span>'
+            },
+            clusterEdgeProperties: { width: 1.5 }
+          });
+        });
+      }
+
+      function openAll() {
+        Object.keys(net.body.nodes).forEach(function(id) {
+          if (net.isCluster(id)) net.openCluster(id, { releaseFunction: ring });
+        });
+      }
+
+      function anyClosed() {
+        return Object.keys(net.body.nodes).some(function(id) { return net.isCluster(id); });
+      }
+
+      // Used by the search box: open every cluster containing this node.
+      el.__fnReveal = function(id) {
+        var path = net.clustering.findNode(id);
+        for (var i = 0; i < path.length - 1; i++) {
+          if (net.isCluster(path[i])) net.openCluster(path[i], { releaseFunction: ring });
+        }
+      };
+
+      net.on('click', function(params) {
+        if (params.nodes.length && net.isCluster(params.nodes[0])) {
+          net.openCluster(params.nodes[0], { releaseFunction: ring });
+          syncBtn();
+        }
+      });
+
+      var btn = document.createElement('button');
+      btn.style.cssText = 'position:absolute;top:8px;right:230px;z-index:5;padding:6px 10px;' +
+        'border:1px solid #444;border-radius:8px;background:#1e1e2e;color:#f5f5f5;' +
+        'font-size:13px;font-family:Segoe UI,sans-serif;cursor:pointer;';
+      function syncBtn() { btn.textContent = anyClosed() ? 'Expand all' : 'Collapse groups'; }
+      btn.addEventListener('click', function() {
+        if (anyClosed()) openAll(); else collapse();
+        syncBtn();
+      });
+      el.appendChild(btn);
+
+      collapse();
+      syncBtn();
     }
   )---")
 }
@@ -483,6 +577,7 @@ plot_package_tree <- function(pkg_name, hex_dir = "bw") {
       box-shadow: 0 2px 8px rgba(0,0,0,0.3);
     "
     ) |>
+    add_prefix_clusters() |>
     add_fn_modal()
 }
 
