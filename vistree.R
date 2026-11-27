@@ -64,7 +64,7 @@ get_rd_arguments <- function(rd) {
     return(tibble(arg = character(), description = character()))
   }
   map(items, function(item) {
-    names_txt <- paste(trimws(capture.output(Rd2txt(item[[1]], fragment = TRUE))), collapse = " ")
+    names_txt <- str_squish(paste(capture.output(Rd2txt(item[[1]], fragment = TRUE)), collapse = " "))
     desc_txt <- paste(trimws(capture.output(Rd2txt(item[[2]], fragment = TRUE))), collapse = " ")
     tibble(arg = str_split_1(names_txt, "\\s*,\\s*"), description = str_squish(desc_txt))
   }) |>
@@ -230,7 +230,7 @@ build_package_tree <- function(pkg_name, hex_dir = "bw") {
     aliases <- Filter(\(x) attr(x, "Rd_tag") == "\\alias", rd) |>
       map_chr(\(x) as.character(x[[1]]))
     set_names(rep(list(get_rd_arguments(rd)), length(aliases)), aliases)
-  }) |> list_flatten()
+  }) |> list_flatten(name_spec = "{inner}") # drop the Rd-file prefix, or lookups by alias miss
 
   pkg_description <- packageDescription(pkg_name)$Description |> trimws()
   pkg_author <- get_pkg_authors(pkg_name)
@@ -358,11 +358,72 @@ add_fn_modal <- function(vis) {
       closeBtn.addEventListener('click', hide);
       document.addEventListener('keydown', function(e) { if (e.key === 'Escape') hide(); });
 
-      network.on('click', function(params) {
-        if (!params.nodes.length) return;
-        var node = network.body.data.nodes.get(params.nodes[0]);
+      function openNode(id) {
+        var node = network.body.data.nodes.get(id);
         var html = node && node.modal_html;
         if (html && html !== 'NA') show(html);
+      }
+
+      network.on('click', function(params) {
+        if (!params.nodes.length) return;
+        openNode(params.nodes[0]);
+      });
+
+      // --- Search box: find a function in the hairball by name -------------
+      // Autocomplete over every node that has a modal (i.e. functions). Picking
+      // one selects + centres the node and opens its modal.
+      var all = network.body.data.nodes.get();
+      var fnNodes = all.filter(function(n) { return n.modal_html && n.modal_html !== 'NA'; });
+      fnNodes.sort(function(a, b) { return String(a.label).localeCompare(String(b.label)); });
+
+      var listId = 'fn-search-' + Math.random().toString(36).slice(2);
+      var list = document.createElement('datalist');
+      list.id = listId;
+      fnNodes.forEach(function(n) {
+        var o = document.createElement('option');
+        o.value = n.label;
+        list.appendChild(o);
+      });
+
+      var box = document.createElement('input');
+      box.type = 'search';
+      box.placeholder = 'Find a function\u2026';
+      box.setAttribute('list', listId);
+      box.setAttribute('aria-label', 'Find a function');
+      box.autocomplete = 'off';
+      box.style.cssText = 'position:absolute;top:8px;right:8px;z-index:5;width:210px;' +
+        'padding:6px 10px;border:1px solid #444;border-radius:8px;background:#1e1e2e;' +
+        'color:#f5f5f5;font-size:13px;font-family:Segoe UI,sans-serif;outline:none;';
+      el.appendChild(list);
+      el.appendChild(box);
+
+      function findNode(q) {
+        q = q.trim().toLowerCase();
+        if (!q) return null;
+        var hit = fnNodes.find(function(n) { return String(n.label).toLowerCase() === q; }) ||
+          fnNodes.find(function(n) { return String(n.label).toLowerCase().indexOf(q) === 0; }) ||
+          fnNodes.find(function(n) { return String(n.label).toLowerCase().indexOf(q) !== -1; });
+        return hit || null;
+      }
+
+      function goTo(q) {
+        var n = findNode(q);
+        if (!n) {
+          box.style.borderColor = '#e06c75';
+          setTimeout(function() { box.style.borderColor = '#444'; }, 700);
+          return;
+        }
+        box.value = n.label;
+        network.selectNodes([n.id]);
+        network.focus(n.id, { scale: 1.4, animation: { duration: 500, easingFunction: 'easeInOutQuad' } });
+        openNode(n.id);
+        box.blur();
+      }
+
+      box.addEventListener('change', function() { goTo(box.value); });
+      box.addEventListener('keydown', function(e) {
+        e.stopPropagation();
+        if (e.key === 'Enter') goTo(box.value);
       });
     }
   )---")
