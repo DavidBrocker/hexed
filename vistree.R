@@ -316,6 +316,58 @@ build_package_tree <- function(pkg_name, hex_dir = "bw") {
   )
 }
 
+# --- Client-side click modal ------------------------------------------------
+# Static-build replacement for the Shiny node_clicked hook. Builds one hidden
+# overlay inside the widget, and on node click drops that node's pre-rendered
+# `modal_html` (from build_package_tree()) into it. Nodes without modal_html
+# (the hub, datasets) do nothing. Close with the x, a backdrop click, or Esc.
+# Reads node data from the live vis DataSet so it works regardless of how
+# htmlwidgets serialised the nodes data frame.
+add_fn_modal <- function(vis) {
+  htmlwidgets::onRender(vis, r"---(
+    function(el, x) {
+      var network = this.network;
+      el.style.position = 'relative';
+
+      var overlay = document.createElement('div');
+      overlay.style.cssText = 'display:none;position:absolute;inset:0;z-index:10;' +
+        'background:rgba(0,0,0,0.55);align-items:center;justify-content:center;';
+
+      var card = document.createElement('div');
+      card.style.cssText = 'position:relative;box-sizing:border-box;width:min(560px,90%);' +
+        'max-height:80%;overflow:auto;padding:18px 20px;background:#1e1e2e;color:#f5f5f5;' +
+        'border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,0.5);' +
+        'font-family:Segoe UI,sans-serif;font-size:13px;';
+
+      var closeBtn = document.createElement('button');
+      closeBtn.textContent = '×';
+      closeBtn.setAttribute('aria-label', 'Close');
+      closeBtn.style.cssText = 'position:absolute;top:6px;right:10px;border:0;' +
+        'background:none;color:#aaa;font-size:22px;cursor:pointer;line-height:1;';
+
+      var body = document.createElement('div');
+      card.appendChild(closeBtn);
+      card.appendChild(body);
+      overlay.appendChild(card);
+      el.appendChild(overlay);
+
+      function hide() { overlay.style.display = 'none'; body.innerHTML = ''; }
+      function show(html) { body.innerHTML = html; overlay.style.display = 'flex'; }
+
+      overlay.addEventListener('click', function(e) { if (e.target === overlay) hide(); });
+      closeBtn.addEventListener('click', hide);
+      document.addEventListener('keydown', function(e) { if (e.key === 'Escape') hide(); });
+
+      network.on('click', function(params) {
+        if (!params.nodes.length) return;
+        var node = network.body.data.nodes.get(params.nodes[0]);
+        var html = node && node.modal_html;
+        if (html && html !== 'NA') show(html);
+      });
+    }
+  )---")
+}
+
 # --- Render one package as a visNetwork widget ---
 # Building nodes/edges fresh inside this function every call (rather
 # than mutating a persistent widget/proxy) is what keeps this safe to
@@ -357,7 +409,8 @@ plot_package_tree <- function(pkg_name, hex_dir = "bw") {
       font-size: 13px;
       box-shadow: 0 2px 8px rgba(0,0,0,0.3);
     "
-    )
+    ) |>
+    add_fn_modal()
 }
 
 # Guarded so app.R can source() this file for its function definitions
@@ -484,9 +537,8 @@ if (interactive()) {
 }
 
 # Next up:
-# - client-side modal: a visEvents(selectNode=...) / onRender handler that
-#   reads node.modal_html and injects it into an overlay div (replaces the
-#   Shiny node_clicked hook for the static build)
+# - client-side modal: DONE as add_fn_modal() (onRender click handler);
+#   written 2026-11-27, awaiting browser click test (map, reduce)
 # - drill-down, static version: clustering (network.cluster/openCluster)
 #   rather than the Shiny widget swap
 # - starfield/scroll integration with musickitr is still its own,
