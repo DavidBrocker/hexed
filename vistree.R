@@ -445,22 +445,30 @@ add_fn_modal <- function(vis) {
 }
 
 # --- Prefix clustering: collapse the hairball -------------------------------
-# build_package_tree() already tags every function with a `group` (its name
-# prefix: map_*, flatten_*, is_*, ...; see detect_prefix_groups()). On render,
-# each group of 3+ functions collapses into one labelled cluster node, so the
-# hub starts with ~15 spokes instead of ~300. Click a cluster to open it as a
-# ring of functions; the toolbar button collapses/expands everything. The
-# search box (add_fn_modal) calls el.__fnReveal() so finding a function inside
-# a closed cluster opens that cluster first.
+# build_package_tree() tags every function with a `group` (its name prefix:
+# map_*, flatten_*, is_*, ...; see detect_prefix_groups()). On render each group
+# of 3+ functions collapses into one labelled cluster node, plus one catch-all
+# cluster for functions that share no prefix. Behaviour:
+#   - Click a cluster: it opens as concentric rings of functions. Only one
+#     cluster is open at a time (opening another closes the first).
+#   - Click the hub or empty canvas: closes the open cluster.
+#   - Toolbar button: expand / collapse everything.
+#   - The view auto-fits after each change; layout is frozen once it settles
+#     so rings stay put.
+#   - The search box (add_fn_modal) calls el.__fnReveal() so finding a function
+#     inside a closed cluster opens that cluster first.
 add_prefix_clusters <- function(vis) {
   htmlwidgets::onRender(vis, r"---(
     function(el, x) {
       var net = this.network;
       var data = net.body.data.nodes.get();
+      var hub = data.find(function(n) { return n.type === 'package'; });
+      var hubId = hub ? hub.id : null;
 
       // Named prefix groups, plus one catch-all cluster for the functions that
-      // share no prefix with anything else (the ~100 loose singletons).
+      // share no prefix with anything else.
       var OTHER = '(other)';
+      var PREFIX = 'cluster:';
       var members = {}, otherSet = {};
       data.forEach(function(n) {
         if (n.group && n.group !== 'ungrouped') {
@@ -471,82 +479,143 @@ add_prefix_clusters <- function(vis) {
         }
       });
       var groups = Object.keys(members);
+      var openGroup = null;
+      var canvas = el.querySelector('canvas');
 
-      function ring(clusterPos, positions) {
-        var ids = Object.keys(positions), out = {}, r = 70 + 9 * Math.sqrt(ids.length);
-        ids.forEach(function(id, i) {
-          var a = 2 * Math.PI * i / ids.length;
-          out[id] = { x: clusterPos.x + r * Math.cos(a), y: clusterPos.y + r * Math.sin(a) };
-        });
+      net.setOptions({
+        interaction: { hover: true },
+        physics: { barnesHut: { springLength: 200, avoidOverlap: 0.8, gravitationalConstant: -6000 } }
+      });
+
+      var ANIM = { duration: 500, easingFunction: 'easeInOutQuad' };
+      function fitAll() { net.fit({ animation: ANIM }); }
+      function fitTo(ids) {
+        var live = ids.filter(function(id) { return net.body.nodes[id]; });
+        if (hubId) live.push(hubId);
+        net.fit({ nodes: live, animation: ANIM });
+      }
+
+      // Concentric rings, ~58px per node, so big groups stay readable.
+      function ringRelease(clusterPos, positions) {
+        var ids = Object.keys(positions), out = {};
+        var r = 90, placed = 0;
+        while (placed < ids.length) {
+          var cap = Math.max(6, Math.floor(2 * Math.PI * r / 58));
+          var n = Math.min(cap, ids.length - placed);
+          for (var i = 0; i < n; i++) {
+            var a = 2 * Math.PI * i / n;
+            out[ids[placed + i]] = { x: clusterPos.x + r * Math.cos(a), y: clusterPos.y + r * Math.sin(a) };
+          }
+          placed += n;
+          r += 60;
+        }
         return out;
       }
 
-      function collapse() {
-        groups.forEach(function(g) {
-          var isOther = (g === OTHER);
-          var first = net.body.nodes[members[g][0]];
-          var col = first && first.options && first.options.color ? first.options.color : {};
-          if (isOther) col = { background: '#9aa0a6', border: '#6b7076' };
-          var name = isOther ? 'other' : g + '_*';
-          net.cluster({
-            joinCondition: isOther ? function(o) { return otherSet[o.id] === true; }
-                                   : function(o) { return o.group === g; },
-            clusterNodeProperties: {
-              id: 'cluster:' + g,
-              label: name + '  (' + members[g].length + ')',
-              shape: 'dot',
-              size: 18 + 4 * Math.sqrt(members[g].length),
-              borderWidth: 3,
-              color: { background: col.background, border: col.border },
-              font: { size: 18, color: '#000000' },
-              title: '<strong>' + name + '</strong><br><span style="color:#aaa;">' +
-                     members[g].length + ' functions — click to open</span>'
-            },
-            clusterEdgeProperties: { width: 1.5 }
-          });
+      function clusterGroup(g) {
+        var isOther = (g === OTHER);
+        var first = net.body.nodes[members[g][0]];
+        var col = first && first.options && first.options.color ? first.options.color : {};
+        if (isOther) col = { background: '#9aa0a6', border: '#6b7076' };
+        var name = isOther ? 'other' : g + '_*';
+        net.cluster({
+          joinCondition: isOther ? function(o) { return otherSet[o.id] === true; }
+                                 : function(o) { return o.group === g; },
+          clusterNodeProperties: {
+            id: PREFIX + g,
+            label: name + '  (' + members[g].length + ')',
+            shape: 'dot',
+            size: 18 + 4 * Math.sqrt(members[g].length),
+            borderWidth: 3,
+            shapeProperties: { borderDashes: [5, 4] },  // dashed = "closed, click to open"
+            color: { background: col.background, border: col.border },
+            font: { size: 18, color: '#000000' },
+            title: '<strong>' + name + '</strong><br><span style="color:#aaa;">' +
+                   members[g].length + ' functions — click to open</span>'
+          },
+          clusterEdgeProperties: { width: 1.5 }
         });
       }
 
-      function openAll() {
+      function collapseAll() { groups.forEach(clusterGroup); openGroup = null; }
+
+      function closeOpen() {
+        if (openGroup) { clusterGroup(openGroup); openGroup = null; fitAll(); syncBtn(); }
+      }
+
+      function openGroupFn(g) {
+        if (openGroup && openGroup !== g) { clusterGroup(openGroup); openGroup = null; }
+        net.openCluster(PREFIX + g, { releaseFunction: ringRelease });
+        openGroup = g;
+        setTimeout(function() { fitTo(members[g]); }, 30);
+        syncBtn();
+      }
+
+      function openEverything() {
         Object.keys(net.body.nodes).forEach(function(id) {
-          if (net.isCluster(id)) net.openCluster(id, { releaseFunction: ring });
+          if (net.isCluster(id)) net.openCluster(id, { releaseFunction: ringRelease });
         });
+        openGroup = null;
+        setTimeout(fitAll, 30);
       }
 
       function anyClosed() {
         return Object.keys(net.body.nodes).some(function(id) { return net.isCluster(id); });
       }
 
-      // Used by the search box: open every cluster containing this node.
+      // Used by the search box: open the cluster holding this node, if any.
       el.__fnReveal = function(id) {
-        for (var guard = 0; guard < 10; guard++) {
-          var held = net.clustering.clusteredNodes && net.clustering.clusteredNodes[id];
-          if (!held) break;
-          net.openCluster(held.clusterId, { releaseFunction: ring });
-        }
-        syncBtn();
+        var held = net.clustering.clusteredNodes && net.clustering.clusteredNodes[id];
+        if (held) openGroupFn(String(held.clusterId).slice(PREFIX.length));
       };
 
-      net.on('click', function(params) {
-        if (params.nodes.length && net.isCluster(params.nodes[0])) {
-          net.openCluster(params.nodes[0], { releaseFunction: ring });
-          syncBtn();
-        }
-      });
+      // --- Hint line: tells first-time visitors what's clickable -----------
+      var hint = document.createElement('div');
+      hint.textContent = 'Click a group to open it · click the hub or empty space to close it · search to jump to a function';
+      hint.style.cssText = 'position:absolute;bottom:10px;left:50%;transform:translateX(-50%);z-index:4;' +
+        'font:12px Segoe UI,sans-serif;color:#777;pointer-events:none;transition:opacity .8s;' +
+        'white-space:nowrap;';
+      el.appendChild(hint);
+      var hintGone = false;
+      function hideHint() { if (!hintGone) { hintGone = true; hint.style.opacity = '0'; } }
 
+      // --- Toolbar button --------------------------------------------------
       var btn = document.createElement('button');
       btn.style.cssText = 'position:absolute;top:8px;right:230px;z-index:5;padding:6px 10px;' +
         'border:1px solid #444;border-radius:8px;background:#1e1e2e;color:#f5f5f5;' +
         'font-size:13px;font-family:Segoe UI,sans-serif;cursor:pointer;';
       function syncBtn() { btn.textContent = anyClosed() ? 'Expand all' : 'Collapse groups'; }
       btn.addEventListener('click', function() {
-        if (anyClosed()) openAll(); else collapse();
+        hideHint();
+        if (anyClosed()) openEverything(); else { collapseAll(); setTimeout(fitAll, 30); }
         syncBtn();
       });
       el.appendChild(btn);
 
-      collapse();
+      // --- Interaction -----------------------------------------------------
+      net.on('click', function(params) {
+        hideHint();
+        var id = params.nodes.length ? params.nodes[0] : null;
+        if (id && net.isCluster(id)) { openGroupFn(String(id).slice(PREFIX.length)); return; }
+        if (!id || id === hubId) closeOpen();
+      });
+      net.on('hoverNode', function(p) {
+        if (canvas && net.isCluster(p.node)) canvas.style.cursor = 'pointer';
+      });
+      net.on('blurNode', function() { if (canvas) canvas.style.cursor = 'default'; });
+
+      // --- Start collapsed; freeze layout once it settles ------------------
+      collapseAll();
       syncBtn();
+      var frozen = false;
+      function freeze() {
+        if (frozen) return;
+        frozen = true;
+        net.setOptions({ physics: false });
+        fitAll();
+      }
+      net.once('stabilized', freeze);
+      setTimeout(freeze, 5000);
     }
   )---")
 }
