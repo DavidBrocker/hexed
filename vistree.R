@@ -206,6 +206,14 @@ detect_prefix_groups <- function(nodes, min_n = 3) {
 }
 
 # --- Build the node/edge tables for one package ---
+# Hover tooltips should tease, not duplicate the click modal: first sentence of
+# the description, capped at `max` characters.
+first_sentence <- function(x, max = 140) {
+  s <- str_squish(x)
+  s <- coalesce(str_extract(s, "^.*?[.!?](?=\\s|$)"), s)
+  if_else(str_length(s) > max, paste0(str_sub(s, 1, max - 1), "\u2026"), s)
+}
+
 build_package_tree <- function(pkg_name, hex_dir = "bw") {
   requireNamespace(pkg_name, quietly = TRUE)
   ns <- asNamespace(pkg_name)
@@ -267,12 +275,12 @@ build_package_tree <- function(pkg_name, hex_dir = "bw") {
         is.na(description) ~ "No description available.",
         TRUE ~ description
       ),
-      title = map2_chr(label, description, \(nm, desc) {
+      title = pmap_chr(list(label, description, type), \(nm, desc, ty) {
         as.character(
           tagList(
             tags$strong(nm),
             tags$br(),
-            tags$span(style = "color:#aaa;", desc)
+            tags$span(style = "color:#aaa;", if (ty == "function") first_sentence(desc) else desc)
           )
         )
       }),
@@ -352,7 +360,11 @@ add_fn_modal <- function(vis) {
       el.appendChild(overlay);
 
       function hide() { overlay.style.display = 'none'; body.innerHTML = ''; }
-      function show(html) { body.innerHTML = html; overlay.style.display = 'flex'; }
+      function show(html) {
+        el.querySelectorAll('.vis-tooltip').forEach(function(t) { t.style.visibility = 'hidden'; });
+        body.innerHTML = html;
+        overlay.style.display = 'flex';
+      }
 
       overlay.addEventListener('click', function(e) { if (e.target === overlay) hide(); });
       closeBtn.addEventListener('click', hide);
